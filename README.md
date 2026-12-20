@@ -2,7 +2,8 @@
 
 **Инструкция по запуску:**
 1. Установить зависимости из requirements.txt  
-2. python predict.py путь/к/файлу.csv  
+2. python predict.py путь/к/файлу.csv
+
 Будет создан answer.csv
 
 **Ход выполнения задания:**
