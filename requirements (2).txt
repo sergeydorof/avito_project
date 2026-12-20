@@ -1,0 +1,23 @@
+# Зависимости predict.py. Python >= 3.10, видеокарта NVIDIA с CUDA.
+#
+#   pip install -r requirements.txt
+#
+# PyTorch лучше поставить ДО этого под свою версию CUDA (команда на https://pytorch.org/get-started/locally/),
+# например:  pip install torch --index-url https://download.pytorch.org/whl/cu124
+# Строка ниже задаёт только минимальную версию, которой требует transformers 5.
+torch>=2.6
+
+transformers>=5.0             # архитектура Qwen3.5 есть только в 5.x
+accelerate>=1.12              # device_map при загрузке модели
+peft                          # подключение LoRA-адаптера (режим «адаптер»)
+bitsandbytes>=0.46.1          # 4-bit загрузка базовой модели (режим «адаптер», флаг --4bit)
+pandas>=2.1.1
+tqdm                          # прогресс-бар (скрипт работает и без него)
+
+# Быстрые ядра линейного внимания Qwen3.5. Без них работает медленный PyTorch-fallback (на порядок медленнее).
+# Нужен triton, поэтому ставится на Linux.
+flash-linear-attention; platform_system == "Linux"
+
+# Необязательно: быстрая свёртка. Собирается из исходников под CUDA (10-30+ минут), может не собраться.
+# Ставить после torch:  pip install causal-conv1d --no-build-isolation
+# causal-conv1d
