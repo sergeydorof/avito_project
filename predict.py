@@ -9,7 +9,9 @@
 
 Опции:
     --model_dir DIR     папка с весами (по умолчанию «model» рядом со скриптом). Два варианта содержимого:
-                          * адаптер: adapter_config.json + adapter_model.safetensors (+ файлы токенайзера). Базовая Qwen3.5-4B скачивается
+                          * адаптер: adapter_config.json + adapter_model.safetensors (+ необязательно tokenizer.json: без него токенайзер берётся у базовой
+                            модели). adapter_model.safetensors можно положить кусками adapter_model.safetensors.part000, .part001, ... (+ .sha256), например
+                            из-за лимита GitHub на размер файла: скрипт соберёт файл сам (нарезка: split_adapter.py). Базовая Qwen3.5-4B скачивается
                             с Hugging Face (нужен интернет при первом запуске) и грузится в 4-bit, как при обучении и проверке качества;
                           * полная модель после слияния (config.json + *.safetensors + токенайзер): интернет не нужен, ~9 ГБ.
     --output FILE       куда писать (по умолчанию answer.csv в текущей папке)
@@ -22,10 +24,14 @@
 """
 import argparse
 import csv
+import glob
+import hashlib
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 import time
 
 import pandas as pd
@@ -148,6 +154,35 @@ def setup_tokenizer(source):
     _fixed_cache.clear()
 
 
+def join_parts(model_dir):
+    """Если adapter_model.safetensors лежит кусками adapter_model.safetensors.part000, .part001, ... (лимит GitHub на размер файла),
+    собирает его и сверяет контрольную сумму (.sha256, если есть). Возвращает папку, из которой грузить адаптер."""
+    target = os.path.join(model_dir, "adapter_model.safetensors")
+    parts = sorted(glob.glob(glob.escape(target) + ".part*"))
+    if os.path.exists(target) or not parts:
+        return model_dir
+    out_dir = model_dir
+    if not os.access(model_dir, os.W_OK):                  # папка только для чтения: собираем во временную
+        out_dir = tempfile.mkdtemp(prefix="adapter_")
+        shutil.copy(os.path.join(model_dir, "adapter_config.json"), out_dir)
+    out = os.path.join(out_dir, "adapter_model.safetensors")
+    h = hashlib.sha256()
+    with open(out, "wb") as f:
+        for p in parts:
+            with open(p, "rb") as pf:
+                data = pf.read()
+            h.update(data)
+            f.write(data)
+    sha_file = target + ".sha256"
+    if os.path.exists(sha_file):
+        want = open(sha_file, encoding="utf-8").read().split()[0]
+        if h.hexdigest() != want:
+            os.remove(out)
+            sys.exit("Куски adapter_model.safetensors.part* повреждены или неполны (контрольная сумма не совпала): скачайте репозиторий заново.")
+    print(f"adapter_model.safetensors собран из {len(parts)} частей")
+    return out_dir
+
+
 def load_model(model_dir, base_model, dtype_name, four_bit):
     """Возвращает (model, откуда брать токенайзер)."""
     if not torch.cuda.is_available():
@@ -156,7 +191,7 @@ def load_model(model_dir, base_model, dtype_name, four_bit):
         sys.exit(f"Папка с весами не найдена: {model_dir}\n"
                  "Нужны либо adapter_config.json + adapter_model.safetensors (+ файлы токенайзера), либо полная модель (config.json + *.safetensors).")
     dtype = getattr(torch, dtype_name)
-    has_tok = any(os.path.exists(os.path.join(model_dir, f)) for f in ("tokenizer.json", "tokenizer_config.json"))
+    has_tok = os.path.exists(os.path.join(model_dir, "tokenizer.json"))      # нет: токенайзер берётся у базовой модели (он тот же)
     bnb = None
     if four_bit or os.path.exists(os.path.join(model_dir, "adapter_config.json")):
         from transformers import BitsAndBytesConfig
@@ -168,7 +203,7 @@ def load_model(model_dir, base_model, dtype_name, four_bit):
         base_id = base_model or json.load(open(cfg, encoding="utf-8")).get("base_model_name_or_path") or DEFAULT_BASE
         print(f"режим «адаптер»: база {base_id} (4-bit) + {model_dir}")
         base = AutoModelForCausalLM.from_pretrained(base_id, quantization_config=bnb, device_map={"": 0}, dtype=dtype)
-        model = PeftModel.from_pretrained(base, model_dir)
+        model = PeftModel.from_pretrained(base, join_parts(model_dir))
         tok_src = model_dir if has_tok else base_id
     else:
         print(f"режим «полная модель»: {model_dir}" + (" (4-bit)" if four_bit else ""))
